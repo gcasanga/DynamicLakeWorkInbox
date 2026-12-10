@@ -1,0 +1,104 @@
+{
+  "schemaVersion": 1,
+  "identifier": "com.gcasanga.plugins.work-inbox",
+  "name": "Work Inbox",
+  "version": "1.0.0",
+  "developerName": "gcasanga",
+  "description": "Privacy-first unified inbox indicator in DynamicLake for Outlook, Microsoft Teams, Messages, and Gmail (Chrome). Zero disk storage, zero network, zero credentials — optional in-memory hover preview and one-click Privacy Lock.",
+  "executable": "work-inbox",
+  "arguments": [],
+  "icon": "icon.png",
+  "autoStart": true,
+  "permissions": [
+    "accessibility"
+  ],
+  "lake": {
+    "size": "normal",
+    "clickLake": false,
+    "glance": {
+      "systemImage": "tray.full.fill",
+      "temporary": true
+    }
+  },
+  "settings": [
+    {
+      "id": "privacyMode",
+      "type": "select",
+      "title": "Privacy Mode",
+      "description": "Hover Preview keeps sender/subject strictly in RAM; Counts Only never shows text even on hover.",
+      "systemImage": "eye.slash.fill",
+      "tint": "yellow",
+      "options": [
+        {
+          "title": "Hover Preview",
+          "systemImage": "eye.fill"
+        },
+        {
+          "title": "Counts Only (Strict)",
+          "systemImage": "lock.shield.fill"
+        }
+      ],
+      "default": "Hover Preview"
+    },
+    {
+      "id": "sneakPeekOnNew",
+      "type": "switch",
+      "title": "Auto Sneak Peek on New",
+      "description": "Off by default for work privacy (preview only opens when you hover).",
+      "systemImage": "bell.badge.fill",
+      "tint": "blue",
+      "default": false
+    },
+    {
+      "id": "enableOutlook",
+      "type": "switch",
+      "title": "Microsoft Outlook",
+      "systemImage": "envelope.fill",
+      "tint": "blue",
+      "default": true
+    },
+    {
+      "id": "enableTeams",
+      "type": "switch",
+      "title": "Microsoft Teams",
+      "systemImage": "bubble.left.and.bubble.right.fill",
+      "tint": "indigo",
+      "default": true
+    },
+    {
+      "id": "enableMessages",
+      "type": "switch",
+      "title": "Messages",
+      "systemImage": "message.fill",
+      "tint": "green",
+      "default": true
+    },
+    {
+      "id": "enableGmail",
+      "type": "switch",
+      "title": "Gmail (Google Chrome)",
+      "systemImage": "envelope.badge.fill",
+      "tint": "red",
+      "default": true
+    },
+    {
+      "id": "priority",
+      "type": "select",
+      "title": "Island Priority",
+      "description": "Low priority yields the main notch to music and moves to the side capsule.",
+      "systemImage": "square.stack.3d.up.fill",
+      "tint": "gray",
+      "options": [
+        {
+          "title": "Normal",
+          "systemImage": "tray.full.fill"
+        },
+        {
+          "title": "Low",
+          "systemImage": "capsule.portrait.fill"
+        }
+      ],
+      "default": "Normal"
+    }
+  ]
+}
