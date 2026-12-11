@@ -1,5 +1,8 @@
 # Work Inbox — DynamicLake Plugin (Privacy-First)
 
+![Compact Live Activity](screenshots/live-activity.png)
+![2s Notification Glance & Sneak Peek](screenshots/sneak-peek.png)
+
 Privacy-first unified inbox plugin for [DynamicLake](https://www.dynamiclake.com) covering **Microsoft Outlook**, **Microsoft Teams**, **WhatsApp**, **Messages**, and **Gmail (Google Chrome)** — built specifically for corporate/work Macs.
 
 Automatically localizes live UI to **English** or **Spanish**. Universal binary (`arm64` + `x86_64`).
