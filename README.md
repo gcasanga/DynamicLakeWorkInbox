@@ -1,5 +1,7 @@
 # Work Inbox — DynamicLake Plugin (Privacy-First)
 
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-gcasanga-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/gcasanga)
+
 ![Compact Live Activity](screenshots/live-activity.png)
 ![2s Notification Glance & Sneak Peek](screenshots/sneak-peek.png)
 
@@ -29,6 +31,12 @@ Automatically localizes live UI to **English** or **Spanish**. Universal binary 
 1. Download and unzip `WorkInbox-1.1.0.zip` (or run `./build.sh`).
 2. Open **DynamicLake Pro / Playground → Settings → Plugins → + Install Local**.
 3. Select `WorkInbox.dynamiclakeplugin` and approve **Accessibility** when prompted.
+
+## Support / Apoyar
+
+If you find this plugin useful, consider supporting its development:
+
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-gcasanga-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/gcasanga)
 
 ## License
 
