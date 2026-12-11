@@ -1,18 +1,21 @@
 # Work Inbox — DynamicLake Plugin (Privacy-First)
 
-Privacy-first unified inbox plugin for [DynamicLake](https://www.dynamiclake.com) covering **Microsoft Outlook**, **Microsoft Teams**, **Messages**, and **Gmail (Google Chrome)** — built specifically for corporate/work Macs.
+Privacy-first unified inbox plugin for [DynamicLake](https://www.dynamiclake.com) covering **Microsoft Outlook**, **Microsoft Teams**, **WhatsApp**, **Messages**, and **Gmail (Google Chrome)** — built specifically for corporate/work Macs.
 
 Automatically localizes live UI to **English** or **Spanish**. Universal binary (`arm64` + `x86_64`).
 
 ---
 
-## Privacy Guarantees (Enterprise / Work Safe)
+## What's Included (`v1.1.0`)
 
-- **Zero credentials & zero OAuth tokens:** never asks for work or personal logins.
-- **Zero network access:** 100% local.
-- **Zero Full Disk Access:** never reads `chat.db`, Outlook databases, or Chrome cookies.
-- **Zero disk persistence:** hover previews (sender — subject) are captured only from live macOS Notification Center banners into **volatile RAM**, never logged or saved, and automatically wiped when unread count drops to `0` or you focus the app.
-- **Bystander-safe by default:** the compact notch displays **only an icon + unread count**. Senders/subjects appear only on hover (`Sneak Peek`) or click (`Lake`), with a **1-click Privacy Lock (`eye.slash`)** inside the Lake for screen sharing.
+- **Real macOS App Icons:** Automatically extracts the real system-styled app icons from your Mac for **Outlook**, **Teams**, **WhatsApp**, and **Messages** (plus a matching dark-squircle **Gmail** emblem) so you immediately see which messenger has a new message in the Dynamic Island, side capsule, Sneak Peek, and Lake.
+- **2-Second Expand & Shrink Notification Glance:** Whenever a new message or email arrives in any messenger, the Dynamic Island temporarily elevates to high priority and expands smoothly for **2 seconds** (configurable `1–5s`), then shrinks cleanly back down.
+- **Privacy Guarantees (Enterprise / Work Safe):**
+  - **Zero credentials & zero OAuth tokens.**
+  - **Zero network access:** 100% local.
+  - **Zero Full Disk Access:** never reads `chat.db`, Outlook/WhatsApp databases, or Chrome cookies.
+  - **Zero disk persistence:** hover/glance previews are captured strictly in **volatile RAM** from live Notification Center banners and wiped automatically when unread count drops to `0` or you focus the app.
+  - **1-Click Privacy Lock (`eye.slash`)** inside the Lake for screen sharing, plus a **Counts Only (Strict)** mode that hides all text even during the 2-second glance (showing only `"New in Teams (3)"`).
 
 ## Required Permission
 
@@ -20,7 +23,7 @@ Automatically localizes live UI to **English** or **Spanish**. Universal binary 
 
 ## Install / Instalación
 
-1. Download and unzip `WorkInbox-1.0.0.zip` (or run `./build.sh`).
+1. Download and unzip `WorkInbox-1.1.0.zip` (or run `./build.sh`).
 2. Open **DynamicLake Pro / Playground → Settings → Plugins → + Install Local**.
 3. Select `WorkInbox.dynamiclakeplugin` and approve **Accessibility** when prompted.
 

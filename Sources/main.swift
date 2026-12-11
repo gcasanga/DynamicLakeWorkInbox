@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import CoreGraphics
 import Foundation
 
 // MARK: - Localization (EN / ES auto-detected from macOS locale)
@@ -12,16 +13,13 @@ enum L10n {
     static var inboxTitle: String { isSpanish ? "Bandeja" : "Inbox" }
     static var allCaughtUp: String { isSpanish ? "Sin mensajes pendientes" : "All caught up" }
     static var unread: String { isSpanish ? "sin leer" : "unread" }
-    static var privacyOn: String { isSpanish ? "Privacidad activa" : "Privacy Lock On" }
-    static var privacyOff: String { isSpanish ? "Vista previa activa" : "Hover Preview On" }
-    static var clearPreviews: String { isSpanish ? "Borrar vista previa" : "Clear Previews" }
     static var open: String { isSpanish ? "Abrir" : "Open" }
+    static var newInPrefix: String { isSpanish ? "Nuevo en" : "New in" }
     static var needsAccessibility: String {
         isSpanish
             ? "Activa Accesibilidad para DynamicLake en Ajustes"
             : "Enable Accessibility for DynamicLake in Settings"
     }
-    static var newActivity: String { isSpanish ? "Nuevo aviso" : "New notification" }
 }
 
 // MARK: - Sources & State Models
@@ -29,6 +27,7 @@ enum L10n {
 enum InboxSource: String, CaseIterable {
     case outlook
     case teams
+    case whatsapp
     case messages
     case gmail
 
@@ -36,15 +35,17 @@ enum InboxSource: String, CaseIterable {
         switch self {
         case .outlook: return "Outlook"
         case .teams: return "Teams"
+        case .whatsapp: return "WhatsApp"
         case .messages: return L10n.isSpanish ? "Mensajes" : "Messages"
         case .gmail: return "Gmail"
         }
     }
 
-    var systemImage: String {
+    var fallbackSystemImage: String {
         switch self {
         case .outlook: return "envelope.fill"
         case .teams: return "bubble.left.and.bubble.right.fill"
+        case .whatsapp: return "phone.bubble.fill"
         case .messages: return "message.fill"
         case .gmail: return "envelope.badge.fill"
         }
@@ -54,15 +55,21 @@ enum InboxSource: String, CaseIterable {
         switch self {
         case .outlook: return "blue"
         case .teams: return "indigo"
+        case .whatsapp: return "green"
         case .messages: return "green"
         case .gmail: return "red"
         }
+    }
+
+    var assetID: String {
+        return "app-\(rawValue)"
     }
 
     var bundleIdentifiers: [String] {
         switch self {
         case .outlook: return ["com.microsoft.Outlook"]
         case .teams: return ["com.microsoft.teams2", "com.microsoft.teams"]
+        case .whatsapp: return ["net.whatsapp.WhatsApp", "desktop.WhatsApp"]
         case .messages: return ["com.apple.MobileSMS"]
         case .gmail: return ["com.google.Chrome"]
         }
@@ -72,6 +79,7 @@ enum InboxSource: String, CaseIterable {
         switch self {
         case .outlook: return ["Microsoft Outlook", "Outlook"]
         case .teams: return ["Microsoft Teams", "Microsoft Teams (work or school)", "Teams"]
+        case .whatsapp: return ["WhatsApp", "WhatsApp Desktop"]
         case .messages: return ["Messages", "Mensajes"]
         case .gmail: return ["Gmail"]
         }
@@ -133,15 +141,153 @@ struct InboxSnapshot: Equatable {
     }
 }
 
+// MARK: - App Icon Provider (Extracts Real macOS App Icons + Crisp Gmail Emblem)
+
+final class AppIconProvider {
+    private var base64Icons: [InboxSource: String] = [:]
+
+    init() {
+        loadAllIcons()
+    }
+
+    func base64PNG(for source: InboxSource) -> String? {
+        return base64Icons[source]
+    }
+
+    private func loadAllIcons() {
+        for source in InboxSource.allCases {
+            if source == .gmail {
+                if let png = renderGmailBadge(size: 64) {
+                    base64Icons[.gmail] = png.base64EncodedString()
+                }
+                continue
+            }
+
+            var loaded: Data? = nil
+            for bid in source.bundleIdentifiers {
+                if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) {
+                    let nsIcon = NSWorkspace.shared.icon(forFile: appURL.path)
+                    if let png = renderNSImageToPNG(nsIcon, size: 64) {
+                        loaded = png
+                        break
+                    }
+                }
+            }
+            if let png = loaded {
+                base64Icons[source] = png.base64EncodedString()
+            }
+        }
+    }
+
+    private func renderNSImageToPNG(_ image: NSImage, size: Int) -> Data? {
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: size,
+            pixelsHigh: size,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return nil }
+
+        NSGraphicsContext.saveGraphicsState()
+        let ctx = NSGraphicsContext(bitmapImageRep: rep)!
+        ctx.imageInterpolation = .high
+        NSGraphicsContext.current = ctx
+        image.draw(
+            in: NSRect(x: 0, y: 0, width: size, height: size),
+            from: .zero,
+            operation: .copy,
+            fraction: 1.0
+        )
+        NSGraphicsContext.restoreGraphicsState()
+        return rep.representation(using: .png, properties: [:])
+    }
+
+    /// Renders a dark-squircle Gmail-style M icon matching macOS Dark Mode app icons.
+    private func renderGmailBadge(size: Int) -> Data? {
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: size,
+            pixelsHigh: size,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return nil }
+
+        NSGraphicsContext.saveGraphicsState()
+        let nsCtx = NSGraphicsContext(bitmapImageRep: rep)!
+        NSGraphicsContext.current = nsCtx
+        let ctx = nsCtx.cgContext
+        let s = CGFloat(size)
+
+        // Dark macOS squircle background matching Outlook/Teams/WhatsApp/Messages
+        let bgRect = CGRect(x: s * 0.08, y: s * 0.08, width: s * 0.84, height: s * 0.84)
+        let bgPath = CGPath(roundedRect: bgRect, cornerWidth: s * 0.20, cornerHeight: s * 0.20, transform: nil)
+        ctx.setFillColor(CGColor(red: 0.11, green: 0.11, blue: 0.12, alpha: 1.0))
+        ctx.addPath(bgPath)
+        ctx.fillPath()
+
+        // Classic colorful Gmail "M" strokes (Blue left, Red-Yellow-Green top V & right)
+        let leftX = s * 0.24
+        let rightX = s * 0.76
+        let midX = s * 0.50
+        let botY = s * 0.28
+        let topY = s * 0.68
+        let midY = s * 0.48
+        let lw = s * 0.115
+
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.setLineWidth(lw)
+
+        // Left vertical pillar (Google Blue)
+        ctx.setStrokeColor(CGColor(red: 0.26, green: 0.52, blue: 0.96, alpha: 1.0))
+        ctx.move(to: CGPoint(x: leftX, y: botY))
+        ctx.addLine(to: CGPoint(x: leftX, y: topY))
+        ctx.strokePath()
+
+        // Right vertical pillar (Google Green)
+        ctx.setStrokeColor(CGColor(red: 0.20, green: 0.66, blue: 0.33, alpha: 1.0))
+        ctx.move(to: CGPoint(x: rightX, y: botY))
+        ctx.addLine(to: CGPoint(x: rightX, y: topY))
+        ctx.strokePath()
+
+        // Right diagonal shoulder (Google Yellow)
+        ctx.setStrokeColor(CGColor(red: 0.98, green: 0.74, blue: 0.02, alpha: 1.0))
+        ctx.move(to: CGPoint(x: rightX, y: topY))
+        ctx.addLine(to: CGPoint(x: midX, y: midY))
+        ctx.strokePath()
+
+        // Left diagonal + center V (Google Red)
+        ctx.setStrokeColor(CGColor(red: 0.92, green: 0.26, blue: 0.21, alpha: 1.0))
+        ctx.move(to: CGPoint(x: leftX, y: topY))
+        ctx.addLine(to: CGPoint(x: midX, y: midY))
+        ctx.strokePath()
+
+        NSGraphicsContext.restoreGraphicsState()
+        return rep.representation(using: .png, properties: [:])
+    }
+}
+
 // MARK: - Settings
 
 struct PluginSettings: Equatable {
     var enableOutlook: Bool = true
     var enableTeams: Bool = true
+    var enableWhatsApp: Bool = true
     var enableMessages: Bool = true
     var enableGmail: Bool = true
     var privacyMode: String = "Hover Preview"
-    var sneakPeekOnNew: Bool = false
+    var sneakPeekOnNew: Bool = true
+    var glanceSeconds: Int = 2
     var priority: String = "Normal"
 
     var isStrictPrivacy: Bool {
@@ -158,6 +304,7 @@ struct PluginSettings: Equatable {
         switch source {
         case .outlook: return enableOutlook
         case .teams: return enableTeams
+        case .whatsapp: return enableWhatsApp
         case .messages: return enableMessages
         case .gmail: return enableGmail
         }
@@ -185,10 +332,14 @@ final class SettingsStore {
         var s = PluginSettings()
         s.enableOutlook = boolEnv(env, "DYNAMICLAKE_SETTING_ENABLE_OUTLOOK", default: true)
         s.enableTeams = boolEnv(env, "DYNAMICLAKE_SETTING_ENABLE_TEAMS", default: true)
+        s.enableWhatsApp = boolEnv(env, "DYNAMICLAKE_SETTING_ENABLE_WHATS_APP", default: boolEnv(env, "DYNAMICLAKE_SETTING_ENABLE_WHATSAPP", default: true))
         s.enableMessages = boolEnv(env, "DYNAMICLAKE_SETTING_ENABLE_MESSAGES", default: true)
         s.enableGmail = boolEnv(env, "DYNAMICLAKE_SETTING_ENABLE_GMAIL", default: true)
         if let pm = env["DYNAMICLAKE_SETTING_PRIVACY_MODE"], !pm.isEmpty { s.privacyMode = pm }
-        s.sneakPeekOnNew = boolEnv(env, "DYNAMICLAKE_SETTING_SNEAK_PEEK_ON_NEW", default: false)
+        s.sneakPeekOnNew = boolEnv(env, "DYNAMICLAKE_SETTING_SNEAK_PEEK_ON_NEW", default: true)
+        if let secStr = env["DYNAMICLAKE_SETTING_GLANCE_SECONDS"], let sec = Int(secStr), sec >= 1, sec <= 5 {
+            s.glanceSeconds = sec
+        }
         if let p = env["DYNAMICLAKE_SETTING_PRIORITY"], !p.isEmpty { s.priority = p }
         return s
     }
@@ -208,10 +359,13 @@ final class SettingsStore {
         var updated = current
         if let v = values["enableOutlook"] as? Bool { updated.enableOutlook = v }
         if let v = values["enableTeams"] as? Bool { updated.enableTeams = v }
+        if let v = values["enableWhatsApp"] as? Bool { updated.enableWhatsApp = v }
         if let v = values["enableMessages"] as? Bool { updated.enableMessages = v }
         if let v = values["enableGmail"] as? Bool { updated.enableGmail = v }
         if let v = values["privacyMode"] as? String { updated.privacyMode = v }
         if let v = values["sneakPeekOnNew"] as? Bool { updated.sneakPeekOnNew = v }
+        if let v = values["glanceSeconds"] as? Double { updated.glanceSeconds = max(1, min(5, Int(v.rounded()))) }
+        else if let v = values["glanceSeconds"] as? Int { updated.glanceSeconds = max(1, min(5, v)) }
         if let v = values["priority"] as? String { updated.priority = v }
 
         if updated != current {
@@ -222,7 +376,7 @@ final class SettingsStore {
     }
 }
 
-// MARK: - Accessibility Readers (Dock Badges + Live Notification Banner Previews)
+// MARK: - Accessibility Readers (Dock Badges + Chrome Gmail + Live Banners)
 
 enum AXHelpers {
     static func copyAttribute(_ element: AXUIElement, _ attr: String) -> CFTypeRef? {
@@ -242,8 +396,6 @@ enum AXHelpers {
 }
 
 enum DockBadgeReader {
-    /// Reads unread badge counts from the macOS Dock via Accessibility (AXStatusLabel).
-    /// Never accesses private databases, emails, or credentials.
     static func readBadges() -> [InboxSource: Int] {
         var result: [InboxSource: Int] = [:]
         guard AXIsProcessTrusted() else { return result }
@@ -276,18 +428,13 @@ enum DockBadgeReader {
     }
 
     private static func parseBadgeCount(_ label: String) -> Int {
-        // Handles "3", "12", "99+", "•" (treats dot/non-empty indicator as 1)
         let digits = label.filter { $0.isNumber }
-        if let n = Int(digits), n > 0 {
-            return n
-        }
+        if let n = Int(digits), n > 0 { return n }
         return label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0 : 1
     }
 }
 
 enum ChromeGmailReader {
-    /// Reads Gmail unread count from Google Chrome via Accessibility (window titles + tab titles),
-    /// requiring NO AppleScript Automation prompt, NO credentials, NO network, and NO disk access.
     static func readUnreadCount() -> Int {
         guard AXIsProcessTrusted() else { return 0 }
         guard let chrome = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome").first else {
@@ -334,7 +481,6 @@ enum ChromeGmailReader {
     }
 
     static func parseGmailTabTitle(_ title: String) -> Int {
-        // Matches patterns like: "Inbox (4) - user@gmail.com - Gmail", "Recibidos (12) - ... - Gmail", "(3) Gmail"
         guard let regex = try? NSRegularExpression(pattern: #"\((\d[\d,\.]*)\)"#) else { return 0 }
         let range = NSRange(title.startIndex..<title.endIndex, in: title)
         if let match = regex.firstMatch(in: title, range: range),
@@ -346,14 +492,12 @@ enum ChromeGmailReader {
     }
 
     static func openOrFocusGmail() {
-        // Activate Chrome and open/focus Gmail cleanly without blocking the plugin queue
         if let chrome = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome").first {
             chrome.activate()
         }
         if let url = URL(string: "https://mail.google.com"),
            let chromeURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") {
-            let config = NSWorkspace.OpenConfiguration()
-            NSWorkspace.shared.open([url], withApplicationAt: chromeURL, configuration: config)
+            NSWorkspace.shared.open([url], withApplicationAt: chromeURL, configuration: NSWorkspace.OpenConfiguration())
         } else if let url = URL(string: "https://mail.google.com") {
             NSWorkspace.shared.open(url)
         }
@@ -361,9 +505,6 @@ enum ChromeGmailReader {
 }
 
 enum NotificationBannerSniffer {
-    /// Inspects ONLY currently visible macOS Notification Center banners via Accessibility
-    /// to capture transient sender/subject previews strictly in RAM for hover Sneak Peek.
-    /// Never reads any database and never stores anything on disk.
     static func scanVisibleBanner() -> InMemoryPreview? {
         guard AXIsProcessTrusted() else { return nil }
         guard let ncApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.notificationcenterui").first else {
@@ -389,6 +530,8 @@ enum NotificationBannerSniffer {
         let matchedSource: InboxSource?
         if combinedLower.contains("microsoft teams") || combinedLower.contains("teams") {
             matchedSource = .teams
+        } else if combinedLower.contains("whatsapp") {
+            matchedSource = .whatsapp
         } else if combinedLower.contains("microsoft outlook") || combinedLower.contains("outlook") {
             matchedSource = .outlook
         } else if combinedLower.contains("messages") || combinedLower.contains("mensajes") || combinedLower.contains("imessage") {
@@ -401,9 +544,9 @@ enum NotificationBannerSniffer {
 
         guard let source = matchedSource else { return nil }
 
-        // Filter out generic app-name labels to extract sender and subject/first line
         let appLabels: Set<String> = [
             "microsoft outlook", "outlook", "microsoft teams", "teams",
+            "whatsapp", "whatsapp desktop",
             "messages", "mensajes", "google chrome", "gmail", "mail.google.com", "now", "ahora"
         ]
         let meaningful = collectedTexts.filter { txt in
@@ -460,7 +603,6 @@ enum NotificationBannerSniffer {
 enum AppLauncher {
     static func open(_ source: InboxSource) {
         if source == .gmail {
-            // Check if a standalone Gmail PWA exists first, otherwise focus Chrome Gmail tab
             if let pwa = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome.app.fmgjjmmmlfnkbppncabfkddbjimcfncm").first {
                 pwa.activate()
                 return
@@ -475,8 +617,7 @@ enum AppLauncher {
                 return
             }
             if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) {
-                let config = NSWorkspace.OpenConfiguration()
-                NSWorkspace.shared.openApplication(at: url, configuration: config)
+                NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
                 return
             }
         }
@@ -494,10 +635,7 @@ final class DynamicLakeSocketClient {
     var onMessage: (([String: Any]) -> Void)?
     var onDisconnect: (() -> Void)?
 
-    init(socketPath: String) {
-        self.socketPath = socketPath
-    }
-
+    init(socketPath: String) { self.socketPath = socketPath }
     deinit { closeSocket() }
 
     var isConnected: Bool {
@@ -510,10 +648,7 @@ final class DynamicLakeSocketClient {
         writeLock.lock()
         defer { writeLock.unlock() }
 
-        if fd >= 0 {
-            Darwin.close(fd)
-            fd = -1
-        }
+        if fd >= 0 { Darwin.close(fd); fd = -1 }
 
         let newFD = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard newFD >= 0 else { return false }
@@ -526,9 +661,7 @@ final class DynamicLakeSocketClient {
             return false
         }
         withUnsafeMutableBytes(of: &addr.sun_path) { rawBuf in
-            for i in 0..<pathBytes.count {
-                rawBuf[i] = UInt8(bitPattern: pathBytes[i])
-            }
+            for i in 0..<pathBytes.count { rawBuf[i] = UInt8(bitPattern: pathBytes[i]) }
         }
 
         let addrLen = socklen_t(MemoryLayout<sa_family_t>.size + pathBytes.count)
@@ -537,10 +670,7 @@ final class DynamicLakeSocketClient {
                 Darwin.connect(newFD, sockPtr, addrLen)
             }
         }
-        if res != 0 {
-            Darwin.close(newFD)
-            return false
-        }
+        if res != 0 { Darwin.close(newFD); return false }
 
         fd = newFD
         startReadLoop(for: newFD)
@@ -560,9 +690,7 @@ final class DynamicLakeSocketClient {
 
     @discardableResult
     func send(_ payload: [String: Any]) -> Bool {
-        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []) else {
-            return false
-        }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []) else { return false }
         var lengthBE = UInt32(data.count).bigEndian
         var frame = Data(bytes: &lengthBE, count: 4)
         frame.append(data)
@@ -604,10 +732,7 @@ final class DynamicLakeSocketClient {
             if let self = self {
                 self.writeLock.lock()
                 let same = (self.fd == readFD)
-                if same {
-                    Darwin.close(readFD)
-                    self.fd = -1
-                }
+                if same { Darwin.close(readFD); self.fd = -1 }
                 self.writeLock.unlock()
                 if same { self.onDisconnect?() }
             }
@@ -621,10 +746,7 @@ final class DynamicLakeSocketClient {
                 guard let base = rawBuf.baseAddress else { return -1 }
                 return Darwin.recv(fd, base.advanced(by: offset), count - offset, 0)
             }
-            if n < 0 {
-                if errno == EINTR { continue }
-                return false
-            }
+            if n < 0 { if errno == EINTR { continue }; return false }
             if n == 0 { return false }
             offset += n
         }
@@ -640,6 +762,7 @@ struct ProtocolCapabilities {
     let supportsPermissions: Bool
     let supportsLake: Bool
     let supportsLakeLayout: Bool
+    let supportsImageAssets: Bool
 
     static func fromEnvironment() -> ProtocolCapabilities {
         let raw = ProcessInfo.processInfo.environment["DYNAMICLAKE_PLUGIN_FEATURES"] ?? ""
@@ -649,7 +772,8 @@ struct ProtocolCapabilities {
             supportsPresentSneakPeek: set.contains("presentSneakPeek"),
             supportsPermissions: set.contains("permissions"),
             supportsLake: set.contains("lake"),
-            supportsLakeLayout: set.contains("lakeLayout")
+            supportsLakeLayout: set.contains("lakeLayout"),
+            supportsImageAssets: set.contains("imageAssets")
         )
     }
 }
@@ -662,21 +786,62 @@ enum PayloadBuilder {
         return parts.isEmpty ? L10n.allCaughtUp : parts.joined(separator: " · ")
     }
 
+    /// Returns a real macOS app icon component (via registered `asset` or `inlineData`),
+    /// falling back to a tinted SF Symbol if the icon isn't available.
+    static func iconComponent(
+        for source: InboxSource,
+        icons: AppIconProvider,
+        caps: ProtocolCapabilities,
+        lakeSize: Int? = nil
+    ) -> [String: Any] {
+        var comp: [String: Any]
+        if let b64 = icons.base64PNG(for: source) {
+            if caps.supportsImageAssets {
+                comp = [
+                    "type": "image",
+                    "source": "asset",
+                    "assetID": source.assetID
+                ]
+            } else {
+                comp = [
+                    "type": "image",
+                    "source": "inlineData",
+                    "mimeType": "image/png",
+                    "base64Data": b64
+                ]
+            }
+            if let sz = lakeSize {
+                comp["size"] = sz
+                if caps.supportsLakeLayout {
+                    comp["cornerRadius"] = 6
+                    comp["contentMode"] = "fit"
+                }
+            }
+        } else {
+            comp = [
+                "type": "image",
+                "source": "sfSymbol",
+                "systemImage": source.fallbackSystemImage,
+                "tint": source.tint
+            ]
+            if let sz = lakeSize { comp["size"] = sz }
+        }
+        return comp
+    }
+
     static func buildSurfaces(
         snapshot: InboxSnapshot,
         settings: PluginSettings,
-        caps: ProtocolCapabilities
+        caps: ProtocolCapabilities,
+        icons: AppIconProvider,
+        isNewMessageGlance: Bool
     ) -> [String: Any] {
         let primary = snapshot.primaryStatus
         let primarySource = primary?.source ?? .outlook
+        let primaryCount = primary?.unreadCount ?? snapshot.totalUnread
         let total = snapshot.totalUnread
 
-        let compactLeft: [String: Any] = [
-            "type": "image",
-            "source": "sfSymbol",
-            "systemImage": primarySource.systemImage,
-            "tint": primarySource.tint
-        ]
+        let compactLeft = iconComponent(for: primarySource, icons: icons, caps: caps)
 
         let compactRight: [String: Any]
         if caps.supportsNumericText {
@@ -695,29 +860,24 @@ enum PayloadBuilder {
             ]
         }
 
-        // Sneak Peek (Hover): respects Privacy Lock & Strict Privacy setting
+        // Sneak Peek (shown for 1-2s on new arrival AND on hover)
         let showPreview = !snapshot.privacyLocked && !settings.isStrictPrivacy
         let centerText: String
         if showPreview, let preview = primary?.preview {
             centerText = "\(primarySource.displayName) · \(preview.formattedLine)"
+        } else if isNewMessageGlance {
+            centerText = "\(L10n.newInPrefix) \(primarySource.displayName) (\(primaryCount))"
         } else {
             centerText = summaryCountsText(snapshot: snapshot)
         }
 
-        let sneakLeft: [String: Any] = [
-            "type": "image",
-            "source": "sfSymbol",
-            "systemImage": primarySource.systemImage,
-            "tint": primarySource.tint
-        ]
-
+        let sneakLeft = iconComponent(for: primarySource, icons: icons, caps: caps)
         let sneakCenter: [String: Any] = [
             "type": "text",
             "text": centerText,
             "style": centerText.count > 26 ? "marquee" : "compact",
             "tint": "white"
         ]
-
         let sneakRight: [String: Any] = [
             "type": "button",
             "id": "open-primary",
@@ -727,12 +887,7 @@ enum PayloadBuilder {
             "shape": "circle"
         ]
 
-        let extraLeft: [String: Any] = [
-            "type": "image",
-            "source": "sfSymbol",
-            "systemImage": primarySource.systemImage,
-            "tint": primarySource.tint
-        ]
+        let extraLeft = iconComponent(for: primarySource, icons: icons, caps: caps)
 
         return [
             "compactLiveActivity": [
@@ -755,20 +910,28 @@ enum PayloadBuilder {
         snapshot: InboxSnapshot,
         settings: PluginSettings,
         caps: ProtocolCapabilities,
-        presentSneakPeek: Bool
+        icons: AppIconProvider,
+        triggerGlance: Bool
     ) -> [String: Any] {
+        let shouldGlance = triggerGlance && settings.sneakPeekOnNew && caps.supportsPresentSneakPeek
         var cmd: [String: Any] = [
             "schemaVersion": 1,
             "requestID": requestID,
             "type": "create",
             "activityID": activityID,
             "title": L10n.inboxTitle,
-            "priority": settings.apiPriority,
+            "priority": shouldGlance ? "high" : settings.apiPriority,
             "size": "small",
-            "surfaces": buildSurfaces(snapshot: snapshot, settings: settings, caps: caps)
+            "surfaces": buildSurfaces(
+                snapshot: snapshot,
+                settings: settings,
+                caps: caps,
+                icons: icons,
+                isNewMessageGlance: shouldGlance
+            )
         ]
-        if presentSneakPeek && settings.sneakPeekOnNew && caps.supportsPresentSneakPeek {
-            cmd["presentSneakPeek"] = 3
+        if shouldGlance {
+            cmd["presentSneakPeek"] = settings.glanceSeconds
         }
         return cmd
     }
@@ -778,21 +941,29 @@ enum PayloadBuilder {
         snapshot: InboxSnapshot,
         settings: PluginSettings,
         caps: ProtocolCapabilities,
-        presentSneakPeek: Bool,
-        priorityChanged: Bool
+        icons: AppIconProvider,
+        triggerGlance: Bool,
+        priorityOverride: String?
     ) -> [String: Any] {
+        let shouldGlance = triggerGlance && settings.sneakPeekOnNew && caps.supportsPresentSneakPeek
         var cmd: [String: Any] = [
             "schemaVersion": 1,
             "requestID": requestID,
             "type": "update",
             "activityID": activityID,
-            "surfaces": buildSurfaces(snapshot: snapshot, settings: settings, caps: caps)
+            "surfaces": buildSurfaces(
+                snapshot: snapshot,
+                settings: settings,
+                caps: caps,
+                icons: icons,
+                isNewMessageGlance: shouldGlance
+            )
         ]
-        if priorityChanged {
-            cmd["priority"] = settings.apiPriority
+        if let prio = priorityOverride {
+            cmd["priority"] = prio
         }
-        if presentSneakPeek && settings.sneakPeekOnNew && caps.supportsPresentSneakPeek {
-            cmd["presentSneakPeek"] = 3
+        if shouldGlance {
+            cmd["presentSneakPeek"] = settings.glanceSeconds
         }
         return cmd
     }
@@ -810,7 +981,8 @@ enum PayloadBuilder {
         requestID: String,
         snapshot: InboxSnapshot,
         settings: PluginSettings,
-        caps: ProtocolCapabilities
+        caps: ProtocolCapabilities,
+        icons: AppIconProvider
     ) -> [String: Any] {
         let isPrivate = snapshot.privacyLocked || settings.isStrictPrivacy
         let total = snapshot.totalUnread
@@ -827,21 +999,14 @@ enum PayloadBuilder {
                         "systemImage": "tray.full.fill",
                         "tint": "blue"
                     ],
-                    "title": [
-                        "type": "text",
-                        "text": "\(L10n.inboxTitle) · \(total) \(L10n.unread)"
-                    ],
-                    "subtitle": [
-                        "type": "text",
-                        "text": summaryCountsText(snapshot: snapshot)
-                    ]
+                    "title": ["type": "text", "text": "\(L10n.inboxTitle) · \(total) \(L10n.unread)"],
+                    "subtitle": ["type": "text", "text": summaryCountsText(snapshot: snapshot)]
                 ]
             ]
         }
 
         var rows: [[String: Any]] = []
 
-        // Header controls row inside lake
         let headerRow: [String: Any] = [
             "type": "hstack",
             "spacing": 8,
@@ -905,13 +1070,7 @@ enum PayloadBuilder {
                 "type": "hstack",
                 "spacing": 10,
                 "children": [
-                    [
-                        "type": "image",
-                        "source": "sfSymbol",
-                        "systemImage": st.source.systemImage,
-                        "tint": st.unreadCount > 0 ? st.source.tint : "gray",
-                        "size": 22
-                    ],
+                    iconComponent(for: st.source, icons: icons, caps: caps, lakeSize: 26),
                     [
                         "type": "vstack",
                         "spacing": 1,
@@ -964,6 +1123,7 @@ final class WorkInboxController {
     private let client: DynamicLakeSocketClient
     private let settingsStore = SettingsStore()
     private let caps = ProtocolCapabilities.fromEnvironment()
+    private let icons = AppIconProvider()
     private let queue = DispatchQueue(label: "com.gcasanga.work-inbox.controller")
 
     private var requestCounter = 0
@@ -971,10 +1131,15 @@ final class WorkInboxController {
     private var isLakeVisible = false
     private var isStopping = false
     private var permissionRequested = false
+    private var assetsRegistered = false
+    private var isPriorityBoosted = false
+    private var priorityResetWorkItem: DispatchWorkItem?
 
     private var privacyLocked = false
     private var previewsInRAM: [InboxSource: InMemoryPreview] = [:]
     private var previousCounts: [InboxSource: Int] = [:]
+    private var hasInitialPoll = false
+    private var lastGlanceAt: [InboxSource: Date] = [:]
     private var latestSource: InboxSource? = nil
     private var lastSnapshot: InboxSnapshot? = nil
     private var lastSettings: PluginSettings? = nil
@@ -991,15 +1156,13 @@ final class WorkInboxController {
     }
 
     func start() {
-        queue.async {
-            self.ensureConnectedAndSync(force: true)
-        }
+        queue.async { self.ensureConnectedAndSync(force: true, bannerTriggeredSource: nil) }
     }
 
     func pollTick() {
         queue.async {
             let settingsChanged = self.settingsStore.reloadIfChanged()
-            self.sync(force: settingsChanged)
+            self.sync(force: settingsChanged, bannerTriggeredSource: nil)
         }
     }
 
@@ -1007,14 +1170,15 @@ final class WorkInboxController {
         queue.async {
             guard !self.isStopping else { return }
             let settings = self.settingsStore.current
-            guard !self.privacyLocked && !settings.isStrictPrivacy else { return }
             if let banner = NotificationBannerSniffer.scanVisibleBanner(),
                settings.isEnabled(banner.source) {
                 let existing = self.previewsInRAM[banner.source]
                 if existing?.sender != banner.sender || existing?.subject != banner.subject {
-                    self.previewsInRAM[banner.source] = banner
+                    if !self.privacyLocked && !settings.isStrictPrivacy {
+                        self.previewsInRAM[banner.source] = banner
+                    }
                     self.latestSource = banner.source
-                    self.sync(force: true)
+                    self.sync(force: true, bannerTriggeredSource: banner.source)
                 }
             }
         }
@@ -1023,19 +1187,19 @@ final class WorkInboxController {
     func activeAppChanged(bundleID: String?) {
         guard let bid = bundleID else { return }
         queue.async {
-            // Wipe in-memory preview when user opens the app (privacy hygiene)
             for source in InboxSource.allCases where source.bundleIdentifiers.contains(bid) {
-                if source != .gmail { // Chrome might be open on non-Gmail tab; clear Gmail on count=0
+                if source != .gmail {
                     self.previewsInRAM.removeValue(forKey: source)
                 }
             }
-            self.sync(force: false)
+            self.sync(force: false, bannerTriggeredSource: nil)
         }
     }
 
     func shutdown() {
         queue.sync {
             isStopping = true
+            priorityResetWorkItem?.cancel()
             previewsInRAM.removeAll()
             if isActivityActive && client.isConnected {
                 _ = client.send(PayloadBuilder.dismissCommand(requestID: nextID("dismiss")))
@@ -1056,7 +1220,8 @@ final class WorkInboxController {
                         requestID: self.nextID("lake"),
                         snapshot: snap,
                         settings: self.settingsStore.current,
-                        caps: self.caps
+                        caps: self.caps,
+                        icons: self.icons
                     ))
                 }
             }
@@ -1071,16 +1236,14 @@ final class WorkInboxController {
         queue.async {
             if actionID == "toggle-privacy" {
                 self.privacyLocked.toggle()
-                self.sync(force: true)
+                self.sync(force: true, bannerTriggeredSource: nil)
             } else if actionID == "clear-previews" {
                 self.previewsInRAM.removeAll()
-                self.sync(force: true)
+                self.sync(force: true, bannerTriggeredSource: nil)
             } else if actionID.hasPrefix("open-") {
                 let raw = String(actionID.dropFirst("open-".count))
                 if let source = InboxSource(rawValue: raw) {
-                    DispatchQueue.main.async {
-                        AppLauncher.open(source)
-                    }
+                    DispatchQueue.main.async { AppLauncher.open(source) }
                     if self.caps.supportsLakeLayout {
                         _ = self.client.send([
                             "schemaVersion": 1,
@@ -1097,22 +1260,45 @@ final class WorkInboxController {
         queue.async { [weak self] in
             guard let self = self, !self.isStopping else { return }
             self.isActivityActive = false
+            self.assetsRegistered = false
+            self.isPriorityBoosted = false
+            self.priorityResetWorkItem?.cancel()
             self.lastSnapshot = nil
             self.queue.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-                self?.ensureConnectedAndSync(force: true)
+                self?.ensureConnectedAndSync(force: true, bannerTriggeredSource: nil)
             }
         }
     }
 
-    private func ensureConnectedAndSync(force: Bool) {
+    private func registerAssetsIfSupported() {
+        guard caps.supportsImageAssets, !assetsRegistered else { return }
+        for source in InboxSource.allCases {
+            if let b64 = icons.base64PNG(for: source) {
+                _ = client.send([
+                    "schemaVersion": 1,
+                    "requestID": nextID("asset-\(source.rawValue)"),
+                    "type": "asset",
+                    "asset": [
+                        "id": source.assetID,
+                        "mimeType": "image/png",
+                        "base64Data": b64
+                    ]
+                ])
+            }
+        }
+        assetsRegistered = true
+    }
+
+    private func ensureConnectedAndSync(force: Bool, bannerTriggeredSource: InboxSource?) {
         guard !isStopping else { return }
         if !client.isConnected {
             if !client.connect() {
                 queue.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-                    self?.ensureConnectedAndSync(force: true)
+                    self?.ensureConnectedAndSync(force: true, bannerTriggeredSource: nil)
                 }
                 return
             }
+            registerAssetsIfSupported()
             if caps.supportsPermissions && !permissionRequested {
                 permissionRequested = true
                 _ = client.send([
@@ -1123,10 +1309,10 @@ final class WorkInboxController {
                 ])
             }
         }
-        sync(force: force)
+        sync(force: force, bannerTriggeredSource: bannerTriggeredSource)
     }
 
-    private func buildSnapshot(settings: PluginSettings) -> (InboxSnapshot, Bool) {
+    private func buildSnapshot(settings: PluginSettings, bannerSource: InboxSource?) -> (InboxSnapshot, InboxSource?) {
         let axTrusted = AXIsProcessTrusted()
         var badges = DockBadgeReader.readBadges()
 
@@ -1137,7 +1323,12 @@ final class WorkInboxController {
             }
         }
 
-        var didIncrease = false
+        // If a live banner just fired before the Dock badge incremented by 1ms, ensure at least count >= 1
+        if let bs = bannerSource, settings.isEnabled(bs), (badges[bs] ?? 0) == 0 {
+            badges[bs] = 1
+        }
+
+        var newlyArrivedSource: InboxSource? = bannerSource
         var statuses: [SourceStatus] = []
 
         for source in InboxSource.allCases {
@@ -1148,12 +1339,11 @@ final class WorkInboxController {
             }
             let count = badges[source] ?? 0
             let prev = previousCounts[source] ?? 0
-            if count > prev {
-                didIncrease = true
+            if hasInitialPoll && count > prev {
+                newlyArrivedSource = source
                 latestSource = source
             }
             if count == 0 {
-                // Privacy hygiene: wipe any in-memory preview once unread count drops to 0
                 previewsInRAM.removeValue(forKey: source)
             }
             previousCounts[source] = count
@@ -1161,6 +1351,7 @@ final class WorkInboxController {
             let preview = (privacyLocked || settings.isStrictPrivacy) ? nil : previewsInRAM[source]
             statuses.append(SourceStatus(source: source, unreadCount: count, preview: preview))
         }
+        hasInitialPoll = true
 
         let snap = InboxSnapshot(
             statuses: statuses,
@@ -1168,19 +1359,53 @@ final class WorkInboxController {
             accessibilityGranted: axTrusted,
             privacyLocked: privacyLocked
         )
-        return (snap, didIncrease)
+        return (snap, newlyArrivedSource)
     }
 
-    private func sync(force: Bool) {
+    private func schedulePriorityRestore(after seconds: Double) {
+        priorityResetWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.isStopping, self.isActivityActive, self.isPriorityBoosted else { return }
+            self.isPriorityBoosted = false
+            guard let snap = self.lastSnapshot else { return }
+            let settings = self.settingsStore.current
+            let cmd = PayloadBuilder.updateCommand(
+                requestID: self.nextID("restore-prio"),
+                snapshot: snap,
+                settings: settings,
+                caps: self.caps,
+                icons: self.icons,
+                triggerGlance: false,
+                priorityOverride: settings.apiPriority
+            )
+            _ = self.client.send(cmd)
+        }
+        priorityResetWorkItem = item
+        queue.asyncAfter(deadline: .now() + seconds, execute: item)
+    }
+
+    private func sync(force: Bool, bannerTriggeredSource: InboxSource?) {
         guard !isStopping else { return }
         if !client.isConnected {
-            ensureConnectedAndSync(force: true)
+            ensureConnectedAndSync(force: true, bannerTriggeredSource: bannerTriggeredSource)
             return
         }
 
         let settings = settingsStore.current
         let priorityChanged = (lastSettings != nil && lastSettings?.apiPriority != settings.apiPriority)
-        let (snapshot, didIncrease) = buildSnapshot(settings: settings)
+        let (snapshot, newlyArrivedSource) = buildSnapshot(settings: settings, bannerSource: bannerTriggeredSource)
+
+        // Cooldown prevents duplicate glance when banner + Dock badge update within ~3 seconds of each other
+        var shouldTriggerGlance = false
+        if let src = newlyArrivedSource, settings.sneakPeekOnNew {
+            let now = Date()
+            if let last = lastGlanceAt[src], now.timeIntervalSince(last) < 3.0 {
+                shouldTriggerGlance = false
+            } else {
+                shouldTriggerGlance = true
+                lastGlanceAt[src] = now
+            }
+        }
 
         if snapshot.totalUnread > 0 {
             if !isActivityActive {
@@ -1189,40 +1414,61 @@ final class WorkInboxController {
                     snapshot: snapshot,
                     settings: settings,
                     caps: caps,
-                    presentSneakPeek: didIncrease
+                    icons: icons,
+                    triggerGlance: shouldTriggerGlance
                 )
                 if client.send(cmd) {
                     isActivityActive = true
                     lastSnapshot = snapshot
                     lastSettings = settings
+                    if shouldTriggerGlance && caps.supportsPresentSneakPeek {
+                        isPriorityBoosted = true
+                        schedulePriorityRestore(after: Double(settings.glanceSeconds) + 0.6)
+                    }
                     if caps.supportsLake {
-                        _ = client.send(PayloadBuilder.lakeCommand(requestID: nextID("lake"), snapshot: snapshot, settings: settings, caps: caps))
+                        _ = client.send(PayloadBuilder.lakeCommand(requestID: nextID("lake"), snapshot: snapshot, settings: settings, caps: caps, icons: icons))
                     }
                 }
-            } else if force || priorityChanged || lastSnapshot != snapshot {
+            } else if force || priorityChanged || shouldTriggerGlance || lastSnapshot != snapshot {
+                let prioOverride: String?
+                if shouldTriggerGlance && caps.supportsPresentSneakPeek {
+                    prioOverride = "high"
+                    isPriorityBoosted = true
+                } else if priorityChanged && !isPriorityBoosted {
+                    prioOverride = settings.apiPriority
+                } else {
+                    prioOverride = nil
+                }
+
                 let cmd = PayloadBuilder.updateCommand(
                     requestID: nextID("update"),
                     snapshot: snapshot,
                     settings: settings,
                     caps: caps,
-                    presentSneakPeek: didIncrease,
-                    priorityChanged: priorityChanged
+                    icons: icons,
+                    triggerGlance: shouldTriggerGlance,
+                    priorityOverride: prioOverride
                 )
                 if client.send(cmd) {
                     lastSnapshot = snapshot
                     lastSettings = settings
-                    if caps.supportsLake && (isLakeVisible || force || didIncrease) {
-                        _ = client.send(PayloadBuilder.lakeCommand(requestID: nextID("lake"), snapshot: snapshot, settings: settings, caps: caps))
+                    if shouldTriggerGlance && caps.supportsPresentSneakPeek {
+                        schedulePriorityRestore(after: Double(settings.glanceSeconds) + 0.6)
+                    }
+                    if caps.supportsLake && (isLakeVisible || force || shouldTriggerGlance) {
+                        _ = client.send(PayloadBuilder.lakeCommand(requestID: nextID("lake"), snapshot: snapshot, settings: settings, caps: caps, icons: icons))
                     }
                 }
             }
         } else {
+            priorityResetWorkItem?.cancel()
+            isPriorityBoosted = false
             if isActivityActive {
                 _ = client.send(PayloadBuilder.dismissCommand(requestID: nextID("dismiss")))
                 isActivityActive = false
             }
             if caps.supportsLake && isLakeVisible && lastSnapshot != snapshot {
-                _ = client.send(PayloadBuilder.lakeCommand(requestID: nextID("lake"), snapshot: snapshot, settings: settings, caps: caps))
+                _ = client.send(PayloadBuilder.lakeCommand(requestID: nextID("lake"), snapshot: snapshot, settings: settings, caps: caps, icons: icons))
             }
             lastSnapshot = snapshot
             lastSettings = settings
@@ -1239,12 +1485,15 @@ if args.contains("--status") {
     let ax = AXIsProcessTrusted()
     let badges = DockBadgeReader.readBadges()
     let chromeGmail = ChromeGmailReader.readUnreadCount()
+    let icons = AppIconProvider()
     let out: [String: Any] = [
         "accessibilityTrusted": ax,
         "outlook": badges[.outlook] ?? 0,
         "teams": badges[.teams] ?? 0,
+        "whatsapp": badges[.whatsapp] ?? 0,
         "messages": badges[.messages] ?? 0,
-        "gmail": max(badges[.gmail] ?? 0, chromeGmail)
+        "gmail": max(badges[.gmail] ?? 0, chromeGmail),
+        "iconsLoaded": InboxSource.allCases.filter { icons.base64PNG(for: $0) != nil }.map { $0.rawValue }
     ]
     if let data = try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys]),
        let str = String(data: data, encoding: .utf8) {
@@ -1279,14 +1528,12 @@ NSWorkspace.shared.notificationCenter.addObserver(
     controller.activeAppChanged(bundleID: app?.bundleIdentifier)
 }
 
-// Poll Dock badges + Chrome Gmail tab every 4 seconds
-let badgeTimer = Timer(timeInterval: 4.0, repeats: true) { _ in
+let badgeTimer = Timer(timeInterval: 3.0, repeats: true) { _ in
     controller.pollTick()
 }
 RunLoop.main.add(badgeTimer, forMode: .common)
 
-// Lightweight banner check every 1.2s to capture transient hover previews in RAM
-let bannerTimer = Timer(timeInterval: 1.2, repeats: true) { _ in
+let bannerTimer = Timer(timeInterval: 0.9, repeats: true) { _ in
     controller.bannerScanTick()
 }
 RunLoop.main.add(bannerTimer, forMode: .common)

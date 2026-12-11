@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "identifier": "com.gcasanga.plugins.work-inbox",
   "name": "Work Inbox",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "developerName": "gcasanga",
-  "description": "Privacy-first unified inbox indicator in DynamicLake for Outlook, Microsoft Teams, Messages, and Gmail (Chrome). Zero disk storage, zero network, zero credentials — optional in-memory hover preview and one-click Privacy Lock.",
+  "description": "Privacy-first unified inbox in DynamicLake with real macOS app icons for Outlook, Teams, WhatsApp, Messages, and Gmail (Chrome), plus a 2-second expand-and-shrink notification glance whenever a new message arrives.",
   "executable": "work-inbox",
   "arguments": [],
   "icon": "icon.png",
@@ -22,10 +22,32 @@
   },
   "settings": [
     {
+      "id": "sneakPeekOnNew",
+      "type": "switch",
+      "title": "Notification Glance on New Message",
+      "description": "Briefly expands the Dynamic Island when a new message arrives and collapses back automatically.",
+      "systemImage": "bell.badge.fill",
+      "tint": "blue",
+      "default": true
+    },
+    {
+      "id": "glanceSeconds",
+      "type": "slider",
+      "title": "Glance Duration",
+      "description": "How long the notification expands before shrinking back.",
+      "systemImage": "timer",
+      "tint": "cyan",
+      "min": 1,
+      "max": 5,
+      "step": 1,
+      "suffix": "sec",
+      "default": 2
+    },
+    {
       "id": "privacyMode",
       "type": "select",
       "title": "Privacy Mode",
-      "description": "Hover Preview keeps sender/subject strictly in RAM; Counts Only never shows text even on hover.",
+      "description": "Hover Preview keeps sender/subject strictly in RAM; Counts Only never shows text even during the glance.",
       "systemImage": "eye.slash.fill",
       "tint": "yellow",
       "options": [
@@ -41,15 +63,6 @@
       "default": "Hover Preview"
     },
     {
-      "id": "sneakPeekOnNew",
-      "type": "switch",
-      "title": "Auto Sneak Peek on New",
-      "description": "Off by default for work privacy (preview only opens when you hover).",
-      "systemImage": "bell.badge.fill",
-      "tint": "blue",
-      "default": false
-    },
-    {
       "id": "enableOutlook",
       "type": "switch",
       "title": "Microsoft Outlook",
@@ -63,6 +76,14 @@
       "title": "Microsoft Teams",
       "systemImage": "bubble.left.and.bubble.right.fill",
       "tint": "indigo",
+      "default": true
+    },
+    {
+      "id": "enableWhatsApp",
+      "type": "switch",
+      "title": "WhatsApp",
+      "systemImage": "phone.bubble.fill",
+      "tint": "green",
       "default": true
     },
     {
@@ -84,8 +105,8 @@
     {
       "id": "priority",
       "type": "select",
-      "title": "Island Priority",
-      "description": "Low priority yields the main notch to music and moves to the side capsule.",
+      "title": "Idle Island Priority",
+      "description": "Priority after the 2-second notification glance collapses back.",
       "systemImage": "square.stack.3d.up.fill",
       "tint": "gray",
       "options": [

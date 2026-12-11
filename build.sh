@@ -16,6 +16,7 @@ mkdir -p "$PLUGIN_DIR" "$DIST_DIR"
 FRAMEWORKS=(
   -framework Foundation
   -framework AppKit
+  -framework CoreGraphics
   -framework ApplicationServices
 )
 
