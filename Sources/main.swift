@@ -435,27 +435,31 @@ enum DockBadgeReader {
 }
 
 enum ChromeGmailReader {
+    /// Reads Gmail unread count from Google Chrome (and Edge) via Accessibility:
+    /// walks window titles, tab strip buttons (depth 8+ in Chrome), and collapsed tab groups,
+    /// while skipping AXWebArea/AXScrollArea for <5ms execution and zero Automation prompts.
     static func readUnreadCount() -> Int {
         guard AXIsProcessTrusted() else { return 0 }
-        guard let chrome = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome").first else {
-            return 0
-        }
-
-        let appEl = AXUIElementCreateApplication(chrome.processIdentifier)
-        guard let windows = AXHelpers.copyAttribute(appEl, kAXWindowsAttribute) as? [AXUIElement] else {
-            return 0
-        }
-
+        let browserBundles = ["com.google.Chrome", "com.microsoft.edgemac"]
         var maxCount = 0
-        for win in windows {
-            if let winTitle = AXHelpers.stringAttribute(win, kAXTitleAttribute),
-               isGmailTitle(winTitle) {
-                maxCount = max(maxCount, parseGmailTabTitle(winTitle))
-            }
-            var tabTitles: [String] = []
-            collectTabTitles(from: win, depth: 0, maxDepth: 6, into: &tabTitles)
-            for t in tabTitles where isGmailTitle(t) {
-                maxCount = max(maxCount, parseGmailTabTitle(t))
+
+        for bid in browserBundles {
+            for browser in NSRunningApplication.runningApplications(withBundleIdentifier: bid) {
+                let appEl = AXUIElementCreateApplication(browser.processIdentifier)
+                guard let windows = AXHelpers.copyAttribute(appEl, kAXWindowsAttribute) as? [AXUIElement] else {
+                    continue
+                }
+                for win in windows {
+                    if let winTitle = AXHelpers.stringAttribute(win, kAXTitleAttribute),
+                       isGmailTitle(winTitle) {
+                        maxCount = max(maxCount, parseGmailTabTitle(winTitle))
+                    }
+                    var tabTitles: [String] = []
+                    collectTabTitles(from: win, depth: 0, maxDepth: 12, into: &tabTitles)
+                    for t in tabTitles where isGmailTitle(t) {
+                        maxCount = max(maxCount, parseGmailTabTitle(t))
+                    }
+                }
             }
         }
         return maxCount
@@ -469,11 +473,26 @@ enum ChromeGmailReader {
     private static func collectTabTitles(from el: AXUIElement, depth: Int, maxDepth: Int, into titles: inout [String]) {
         guard depth <= maxDepth else { return }
         let role = AXHelpers.stringAttribute(el, kAXRoleAttribute) ?? ""
+        // Skip heavy page DOM subtrees so tab scanning stays <5ms
+        if role == "AXWebArea" || role == "AXScrollArea" || role == "AXSplitGroup" && depth > 9 {
+            return
+        }
         if role == "AXRadioButton" || role == "AXTabButton" {
             if let title = AXHelpers.stringAttribute(el, kAXTitleAttribute), !title.isEmpty {
                 titles.append(title)
+            } else if let desc = AXHelpers.stringAttribute(el, kAXDescriptionAttribute), !desc.isEmpty {
+                titles.append(desc)
             }
             return
+        }
+        if role == "AXTabGroup" {
+            // Collapsed Chrome tab groups expose nested tab titles in their title/description
+            if let title = AXHelpers.stringAttribute(el, kAXTitleAttribute), !title.isEmpty {
+                titles.append(title)
+            }
+            if let desc = AXHelpers.stringAttribute(el, kAXDescriptionAttribute), !desc.isEmpty {
+                titles.append(desc)
+            }
         }
         for child in AXHelpers.children(el) {
             collectTabTitles(from: child, depth: depth + 1, maxDepth: maxDepth, into: &titles)
@@ -481,11 +500,16 @@ enum ChromeGmailReader {
     }
 
     static func parseGmailTabTitle(_ title: String) -> Int {
+        // If inside a collapsed tab group listing multiple bullet-separated titles, isolate the Gmail segment
+        let segments = title.components(separatedBy: "•")
+        let target = segments.first(where: { isGmailTitle($0) }) ?? title
+
+        // Matches: "Inbox (4) - user@gmail.com - Gmail", "Recibidos (12) - ... - Gmail", "(3) Gmail"
         guard let regex = try? NSRegularExpression(pattern: #"\((\d[\d,\.]*)\)"#) else { return 0 }
-        let range = NSRange(title.startIndex..<title.endIndex, in: title)
-        if let match = regex.firstMatch(in: title, range: range),
-           let numRange = Range(match.range(at: 1), in: title) {
-            let digits = title[numRange].filter { $0.isNumber }
+        let range = NSRange(target.startIndex..<target.endIndex, in: target)
+        if let match = regex.firstMatch(in: target, range: range),
+           let numRange = Range(match.range(at: 1), in: target) {
+            let digits = target[numRange].filter { $0.isNumber }
             return Int(digits) ?? 0
         }
         return 0
@@ -1137,9 +1161,11 @@ final class WorkInboxController {
 
     private var privacyLocked = false
     private var previewsInRAM: [InboxSource: InMemoryPreview] = [:]
+    private var recentBannerHoldUntil: [InboxSource: Date] = [:]
     private var previousCounts: [InboxSource: Int] = [:]
     private var hasInitialPoll = false
     private var lastGlanceAt: [InboxSource: Date] = [:]
+    private var pendingGlanceWorkItem: DispatchWorkItem?
     private var latestSource: InboxSource? = nil
     private var lastSnapshot: InboxSnapshot? = nil
     private var lastSettings: PluginSettings? = nil
@@ -1177,6 +1203,9 @@ final class WorkInboxController {
                     if !self.privacyLocked && !settings.isStrictPrivacy {
                         self.previewsInRAM[banner.source] = banner
                     }
+                    // Hold transient banner notification for 12s so it doesn't vanish before the glance finishes
+                    // even for sources without a Dock badge (e.g. Chrome Gmail web notifications)
+                    self.recentBannerHoldUntil[banner.source] = Date().addingTimeInterval(12.0)
                     self.latestSource = banner.source
                     self.sync(force: true, bannerTriggeredSource: banner.source)
                 }
@@ -1190,17 +1219,26 @@ final class WorkInboxController {
             for source in InboxSource.allCases where source.bundleIdentifiers.contains(bid) {
                 if source != .gmail {
                     self.previewsInRAM.removeValue(forKey: source)
+                    self.recentBannerHoldUntil.removeValue(forKey: source)
                 }
             }
             self.sync(force: false, bannerTriggeredSource: nil)
         }
     }
 
+    func systemDidWake() {
+        queue.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            self?.sync(force: true, bannerTriggeredSource: nil)
+        }
+    }
+
     func shutdown() {
         queue.sync {
             isStopping = true
+            pendingGlanceWorkItem?.cancel()
             priorityResetWorkItem?.cancel()
             previewsInRAM.removeAll()
+            recentBannerHoldUntil.removeAll()
             if isActivityActive && client.isConnected {
                 _ = client.send(PayloadBuilder.dismissCommand(requestID: nextID("dismiss")))
                 isActivityActive = false
@@ -1212,7 +1250,15 @@ final class WorkInboxController {
     private func handleIncoming(_ msg: [String: Any]) {
         guard let type = msg["type"] as? String else { return }
 
-        if type == "lakeOpened" {
+        if type == "error" {
+            // If DynamicLake lost our activity state (e.g. after sleep/reset), recreate cleanly on next sync
+            queue.async {
+                if self.isActivityActive {
+                    self.isActivityActive = false
+                    self.sync(force: true, bannerTriggeredSource: nil)
+                }
+            }
+        } else if type == "lakeOpened" {
             queue.async {
                 self.isLakeVisible = true
                 if self.caps.supportsLake, let snap = self.lastSnapshot {
@@ -1323,7 +1369,18 @@ final class WorkInboxController {
             }
         }
 
-        // If a live banner just fired before the Dock badge incremented by 1ms, ensure at least count >= 1
+        // Keep transient banner-triggered notifications alive during their hold window
+        // even when a source doesn't expose a Dock badge (e.g. web notifications from Gmail in Chrome).
+        let now = Date()
+        for (src, expiry) in recentBannerHoldUntil {
+            if expiry > now {
+                if settings.isEnabled(src), (badges[src] ?? 0) == 0 {
+                    badges[src] = 1
+                }
+            } else {
+                recentBannerHoldUntil.removeValue(forKey: src)
+            }
+        }
         if let bs = bannerSource, settings.isEnabled(bs), (badges[bs] ?? 0) == 0 {
             badges[bs] = 1
         }
@@ -1384,6 +1441,29 @@ final class WorkInboxController {
         queue.asyncAfter(deadline: .now() + seconds, execute: item)
     }
 
+    /// Two-step glance: DynamicLake requires the activity to ALREADY be visible in front before
+    /// `presentSneakPeek` is accepted. We first create/promote to priority="high", then 0.35s later
+    /// send a follow-up update with `presentSneakPeek`, and restore normal priority after it collapses.
+    private func scheduleDelayedSneakPeek(snapshot: InboxSnapshot, settings: PluginSettings) {
+        pendingGlanceWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.isStopping, self.isActivityActive, self.client.isConnected else { return }
+            let cmd = PayloadBuilder.updateCommand(
+                requestID: self.nextID("glance"),
+                snapshot: snapshot,
+                settings: settings,
+                caps: self.caps,
+                icons: self.icons,
+                triggerGlance: true,
+                priorityOverride: "high"
+            )
+            _ = self.client.send(cmd)
+            self.schedulePriorityRestore(after: Double(settings.glanceSeconds) + 0.8)
+        }
+        pendingGlanceWorkItem = work
+        queue.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
     private func sync(force: Bool, bannerTriggeredSource: InboxSource?) {
         guard !isStopping else { return }
         if !client.isConnected {
@@ -1395,11 +1475,10 @@ final class WorkInboxController {
         let priorityChanged = (lastSettings != nil && lastSettings?.apiPriority != settings.apiPriority)
         let (snapshot, newlyArrivedSource) = buildSnapshot(settings: settings, bannerSource: bannerTriggeredSource)
 
-        // Cooldown prevents duplicate glance when banner + Dock badge update within ~3 seconds of each other
         var shouldTriggerGlance = false
         if let src = newlyArrivedSource, settings.sneakPeekOnNew {
             let now = Date()
-            if let last = lastGlanceAt[src], now.timeIntervalSince(last) < 3.0 {
+            if let last = lastGlanceAt[src], now.timeIntervalSince(last) < 4.0 {
                 shouldTriggerGlance = false
             } else {
                 shouldTriggerGlance = true
@@ -1409,21 +1488,26 @@ final class WorkInboxController {
 
         if snapshot.totalUnread > 0 {
             if !isActivityActive {
-                let cmd = PayloadBuilder.createCommand(
+                // Step 1: Create with high priority (if glancing) WITHOUT presentSneakPeek in the same frame,
+                // then fire presentSneakPeek 0.35s later once DynamicLake has made the activity visible.
+                var cmd = PayloadBuilder.createCommand(
                     requestID: nextID("create"),
                     snapshot: snapshot,
                     settings: settings,
                     caps: caps,
                     icons: icons,
-                    triggerGlance: shouldTriggerGlance
+                    triggerGlance: false
                 )
+                if shouldTriggerGlance && caps.supportsPresentSneakPeek {
+                    cmd["priority"] = "high"
+                }
                 if client.send(cmd) {
                     isActivityActive = true
                     lastSnapshot = snapshot
                     lastSettings = settings
                     if shouldTriggerGlance && caps.supportsPresentSneakPeek {
                         isPriorityBoosted = true
-                        schedulePriorityRestore(after: Double(settings.glanceSeconds) + 0.6)
+                        scheduleDelayedSneakPeek(snapshot: snapshot, settings: settings)
                     }
                     if caps.supportsLake {
                         _ = client.send(PayloadBuilder.lakeCommand(requestID: nextID("lake"), snapshot: snapshot, settings: settings, caps: caps, icons: icons))
@@ -1440,20 +1524,21 @@ final class WorkInboxController {
                     prioOverride = nil
                 }
 
+                // Step 1: Promote & update surfaces first; Step 2 (0.35s later) triggers presentSneakPeek reliably
                 let cmd = PayloadBuilder.updateCommand(
                     requestID: nextID("update"),
                     snapshot: snapshot,
                     settings: settings,
                     caps: caps,
                     icons: icons,
-                    triggerGlance: shouldTriggerGlance,
+                    triggerGlance: false,
                     priorityOverride: prioOverride
                 )
                 if client.send(cmd) {
                     lastSnapshot = snapshot
                     lastSettings = settings
                     if shouldTriggerGlance && caps.supportsPresentSneakPeek {
-                        schedulePriorityRestore(after: Double(settings.glanceSeconds) + 0.6)
+                        scheduleDelayedSneakPeek(snapshot: snapshot, settings: settings)
                     }
                     if caps.supportsLake && (isLakeVisible || force || shouldTriggerGlance) {
                         _ = client.send(PayloadBuilder.lakeCommand(requestID: nextID("lake"), snapshot: snapshot, settings: settings, caps: caps, icons: icons))
@@ -1461,6 +1546,7 @@ final class WorkInboxController {
                 }
             }
         } else {
+            pendingGlanceWorkItem?.cancel()
             priorityResetWorkItem?.cancel()
             isPriorityBoosted = false
             if isActivityActive {
@@ -1526,6 +1612,14 @@ NSWorkspace.shared.notificationCenter.addObserver(
 ) { note in
     let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
     controller.activeAppChanged(bundleID: app?.bundleIdentifier)
+}
+
+NSWorkspace.shared.notificationCenter.addObserver(
+    forName: NSWorkspace.didWakeNotification,
+    object: nil,
+    queue: .main
+) { _ in
+    controller.systemDidWake()
 }
 
 let badgeTimer = Timer(timeInterval: 3.0, repeats: true) { _ in

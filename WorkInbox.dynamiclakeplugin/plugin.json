@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "identifier": "com.gcasanga.plugins.work-inbox",
   "name": "Work Inbox",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "developerName": "gcasanga",
   "description": "Privacy-first unified inbox in DynamicLake with real macOS app icons for Outlook, Teams, WhatsApp, Messages, and Gmail (Chrome), plus a 2-second expand-and-shrink notification glance whenever a new message arrives.",
   "executable": "work-inbox",
