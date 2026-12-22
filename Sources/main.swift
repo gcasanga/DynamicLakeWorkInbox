@@ -435,9 +435,11 @@ enum DockBadgeReader {
 }
 
 enum ChromeGmailReader {
+    private static let unreadRegex = try? NSRegularExpression(pattern: #"\((\d[\d,\.]*)\)"#)
+
     /// Reads Gmail unread count from Google Chrome (and Edge) via Accessibility:
     /// walks window titles, tab strip buttons (depth 8+ in Chrome), and collapsed tab groups,
-    /// while skipping AXWebArea/AXScrollArea for <5ms execution and zero Automation prompts.
+    /// while skipping AXWebArea/AXScrollArea/toolbars for minimal CPU and zero Automation prompts.
     static func readUnreadCount() -> Int {
         guard AXIsProcessTrusted() else { return 0 }
         let browserBundles = ["com.google.Chrome", "com.microsoft.edgemac"]
@@ -455,7 +457,8 @@ enum ChromeGmailReader {
                         maxCount = max(maxCount, parseGmailTabTitle(winTitle))
                     }
                     var tabTitles: [String] = []
-                    collectTabTitles(from: win, depth: 0, maxDepth: 12, into: &tabTitles)
+                    var remainingNodes = 250
+                    collectTabTitles(from: win, depth: 0, maxDepth: 12, remainingNodes: &remainingNodes, into: &tabTitles)
                     for t in tabTitles where isGmailTitle(t) {
                         maxCount = max(maxCount, parseGmailTabTitle(t))
                     }
@@ -470,12 +473,25 @@ enum ChromeGmailReader {
         return lower.contains("gmail") || lower.contains("mail.google.com")
     }
 
-    private static func collectTabTitles(from el: AXUIElement, depth: Int, maxDepth: Int, into titles: inout [String]) {
-        guard depth <= maxDepth else { return }
+    private static func collectTabTitles(
+        from el: AXUIElement,
+        depth: Int,
+        maxDepth: Int,
+        remainingNodes: inout Int,
+        into titles: inout [String]
+    ) {
+        guard depth <= maxDepth, remainingNodes > 0 else { return }
+        remainingNodes -= 1
         let role = AXHelpers.stringAttribute(el, kAXRoleAttribute) ?? ""
-        // Skip heavy page DOM subtrees so tab scanning stays <5ms
-        if role == "AXWebArea" || role == "AXScrollArea" || role == "AXSplitGroup" && depth > 9 {
+        // Skip heavy page DOM and non-tab subtrees so tab scanning stays lightweight
+        switch role {
+        case "AXWebArea", "AXScrollArea", "AXToolbar", "AXMenuBar", "AXTextField",
+             "AXComboBox", "AXSheet", "AXPopover", "AXOutline", "AXTable", "AXList":
             return
+        case "AXSplitGroup" where depth > 9:
+            return
+        default:
+            break
         }
         if role == "AXRadioButton" || role == "AXTabButton" {
             if let title = AXHelpers.stringAttribute(el, kAXTitleAttribute), !title.isEmpty {
@@ -495,7 +511,8 @@ enum ChromeGmailReader {
             }
         }
         for child in AXHelpers.children(el) {
-            collectTabTitles(from: child, depth: depth + 1, maxDepth: maxDepth, into: &titles)
+            if remainingNodes <= 0 { break }
+            collectTabTitles(from: child, depth: depth + 1, maxDepth: maxDepth, remainingNodes: &remainingNodes, into: &titles)
         }
     }
 
@@ -505,7 +522,7 @@ enum ChromeGmailReader {
         let target = segments.first(where: { isGmailTitle($0) }) ?? title
 
         // Matches: "Inbox (4) - user@gmail.com - Gmail", "Recibidos (12) - ... - Gmail", "(3) Gmail"
-        guard let regex = try? NSRegularExpression(pattern: #"\((\d[\d,\.]*)\)"#) else { return 0 }
+        guard let regex = unreadRegex else { return 0 }
         let range = NSRange(target.startIndex..<target.endIndex, in: target)
         if let match = regex.firstMatch(in: target, range: range),
            let numRange = Range(match.range(at: 1), in: target) {
@@ -543,9 +560,11 @@ enum NotificationBannerSniffer {
 
         var collectedTexts: [String] = []
         var bannerAppHint = ""
+        var remainingNodes = 80
 
         for win in windows {
-            collectTexts(from: win, depth: 0, maxDepth: 8, texts: &collectedTexts, appHint: &bannerAppHint)
+            if remainingNodes <= 0 { break }
+            collectTexts(from: win, depth: 0, maxDepth: 8, remainingNodes: &remainingNodes, texts: &collectedTexts, appHint: &bannerAppHint)
         }
 
         guard !collectedTexts.isEmpty else { return nil }
@@ -593,10 +612,12 @@ enum NotificationBannerSniffer {
         from el: AXUIElement,
         depth: Int,
         maxDepth: Int,
+        remainingNodes: inout Int,
         texts: inout [String],
         appHint: inout String
     ) {
-        guard depth <= maxDepth else { return }
+        guard depth <= maxDepth, remainingNodes > 0 else { return }
+        remainingNodes -= 1
 
         if let desc = AXHelpers.stringAttribute(el, kAXDescriptionAttribute), !desc.isEmpty {
             appHint += " " + desc
@@ -617,7 +638,8 @@ enum NotificationBannerSniffer {
         }
 
         for child in AXHelpers.children(el) {
-            collectTexts(from: child, depth: depth + 1, maxDepth: maxDepth, texts: &texts, appHint: &appHint)
+            if remainingNodes <= 0 { break }
+            collectTexts(from: child, depth: depth + 1, maxDepth: maxDepth, remainingNodes: &remainingNodes, texts: &texts, appHint: &appHint)
         }
     }
 }
@@ -749,8 +771,10 @@ final class DynamicLakeSocketClient {
                 if length <= 0 || length > 512 * 1024 { break }
                 var body = [UInt8](repeating: 0, count: length)
                 guard self?.readExact(fd: readFD, into: &body, count: length) == true else { break }
-                if let obj = try? JSONSerialization.jsonObject(with: Data(body)) as? [String: Any] {
-                    self?.onMessage?(obj)
+                autoreleasepool {
+                    if let obj = try? JSONSerialization.jsonObject(with: Data(body)) as? [String: Any] {
+                        self?.onMessage?(obj)
+                    }
                 }
             }
             if let self = self {
@@ -1158,6 +1182,10 @@ final class WorkInboxController {
     private var assetsRegistered = false
     private var isPriorityBoosted = false
     private var priorityResetWorkItem: DispatchWorkItem?
+    private var isPolling = false
+    private var isBannerScanning = false
+    private var errorBackoffSeconds: Double = 2.0
+    private var errorRetryWorkItem: DispatchWorkItem?
 
     private var privacyLocked = false
     private var previewsInRAM: [InboxSource: InMemoryPreview] = [:]
@@ -1182,32 +1210,45 @@ final class WorkInboxController {
     }
 
     func start() {
-        queue.async { self.ensureConnectedAndSync(force: true, bannerTriggeredSource: nil) }
+        queue.async {
+            autoreleasepool {
+                self.ensureConnectedAndSync(force: true, bannerTriggeredSource: nil)
+            }
+        }
     }
 
     func pollTick() {
         queue.async {
-            let settingsChanged = self.settingsStore.reloadIfChanged()
-            self.sync(force: settingsChanged, bannerTriggeredSource: nil)
+            guard !self.isStopping, !self.isPolling else { return }
+            self.isPolling = true
+            defer { self.isPolling = false }
+            autoreleasepool {
+                let settingsChanged = self.settingsStore.reloadIfChanged()
+                self.sync(force: settingsChanged, bannerTriggeredSource: nil)
+            }
         }
     }
 
     func bannerScanTick() {
         queue.async {
-            guard !self.isStopping else { return }
-            let settings = self.settingsStore.current
-            if let banner = NotificationBannerSniffer.scanVisibleBanner(),
-               settings.isEnabled(banner.source) {
-                let existing = self.previewsInRAM[banner.source]
-                if existing?.sender != banner.sender || existing?.subject != banner.subject {
-                    if !self.privacyLocked && !settings.isStrictPrivacy {
-                        self.previewsInRAM[banner.source] = banner
+            guard !self.isStopping, !self.isBannerScanning else { return }
+            self.isBannerScanning = true
+            defer { self.isBannerScanning = false }
+            autoreleasepool {
+                let settings = self.settingsStore.current
+                if let banner = NotificationBannerSniffer.scanVisibleBanner(),
+                   settings.isEnabled(banner.source) {
+                    let existing = self.previewsInRAM[banner.source]
+                    if existing?.sender != banner.sender || existing?.subject != banner.subject {
+                        if !self.privacyLocked && !settings.isStrictPrivacy {
+                            self.previewsInRAM[banner.source] = banner
+                        }
+                        // Hold transient banner notification for 12s so it doesn't vanish before the glance finishes
+                        // even for sources without a Dock badge (e.g. Chrome Gmail web notifications)
+                        self.recentBannerHoldUntil[banner.source] = Date().addingTimeInterval(12.0)
+                        self.latestSource = banner.source
+                        self.sync(force: true, bannerTriggeredSource: banner.source)
                     }
-                    // Hold transient banner notification for 12s so it doesn't vanish before the glance finishes
-                    // even for sources without a Dock badge (e.g. Chrome Gmail web notifications)
-                    self.recentBannerHoldUntil[banner.source] = Date().addingTimeInterval(12.0)
-                    self.latestSource = banner.source
-                    self.sync(force: true, bannerTriggeredSource: banner.source)
                 }
             }
         }
@@ -1216,19 +1257,23 @@ final class WorkInboxController {
     func activeAppChanged(bundleID: String?) {
         guard let bid = bundleID else { return }
         queue.async {
-            for source in InboxSource.allCases where source.bundleIdentifiers.contains(bid) {
-                if source != .gmail {
-                    self.previewsInRAM.removeValue(forKey: source)
-                    self.recentBannerHoldUntil.removeValue(forKey: source)
+            autoreleasepool {
+                for source in InboxSource.allCases where source.bundleIdentifiers.contains(bid) {
+                    if source != .gmail {
+                        self.previewsInRAM.removeValue(forKey: source)
+                        self.recentBannerHoldUntil.removeValue(forKey: source)
+                    }
                 }
+                self.sync(force: false, bannerTriggeredSource: nil)
             }
-            self.sync(force: false, bannerTriggeredSource: nil)
         }
     }
 
     func systemDidWake() {
         queue.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-            self?.sync(force: true, bannerTriggeredSource: nil)
+            autoreleasepool {
+                self?.sync(force: true, bannerTriggeredSource: nil)
+            }
         }
     }
 
@@ -1237,6 +1282,7 @@ final class WorkInboxController {
             isStopping = true
             pendingGlanceWorkItem?.cancel()
             priorityResetWorkItem?.cancel()
+            errorRetryWorkItem?.cancel()
             previewsInRAM.removeAll()
             recentBannerHoldUntil.removeAll()
             if isActivityActive && client.isConnected {
@@ -1250,13 +1296,39 @@ final class WorkInboxController {
     private func handleIncoming(_ msg: [String: Any]) {
         guard let type = msg["type"] as? String else { return }
 
-        if type == "error" {
-            // If DynamicLake lost our activity state (e.g. after sleep/reset), recreate cleanly on next sync
+        if type == "ok" || type == "response" {
             queue.async {
-                if self.isActivityActive {
-                    self.isActivityActive = false
-                    self.sync(force: true, bannerTriggeredSource: nil)
+                self.errorBackoffSeconds = 2.0
+            }
+            return
+        }
+
+        if type == "error" {
+            let reqID = (msg["requestID"] as? String) ?? ""
+            let errText = ((msg["error"] as? String) ?? "").lowercased()
+            // Never tear down or spin-retry on lake, asset, permission, glance, or rate-limit errors.
+            // Only recover with exponential backoff if an update reports a missing/cleared activity.
+            let isMissingActivityError = reqID.hasPrefix("update-") && (
+                errText.contains("not found") ||
+                errText.contains("unknown") ||
+                errText.contains("no active") ||
+                errText.contains("does not exist")
+            )
+            guard isMissingActivityError else { return }
+
+            queue.async {
+                guard !self.isStopping, self.isActivityActive else { return }
+                self.isActivityActive = false
+                self.errorRetryWorkItem?.cancel()
+                let delay = self.errorBackoffSeconds
+                self.errorBackoffSeconds = min(60.0, self.errorBackoffSeconds * 2.0)
+                let retry = DispatchWorkItem { [weak self] in
+                    autoreleasepool {
+                        self?.sync(force: true, bannerTriggeredSource: nil)
+                    }
                 }
+                self.errorRetryWorkItem = retry
+                self.queue.asyncAfter(deadline: .now() + delay, execute: retry)
             }
         } else if type == "lakeOpened" {
             queue.async {
@@ -1309,6 +1381,8 @@ final class WorkInboxController {
             self.assetsRegistered = false
             self.isPriorityBoosted = false
             self.priorityResetWorkItem?.cancel()
+            self.errorRetryWorkItem?.cancel()
+            self.errorBackoffSeconds = 2.0
             self.lastSnapshot = nil
             self.queue.asyncAfter(deadline: .now() + 2.0) { [weak self] in
                 self?.ensureConnectedAndSync(force: true, bannerTriggeredSource: nil)
@@ -1622,12 +1696,12 @@ NSWorkspace.shared.notificationCenter.addObserver(
     controller.systemDidWake()
 }
 
-let badgeTimer = Timer(timeInterval: 3.0, repeats: true) { _ in
+let badgeTimer = Timer(timeInterval: 4.0, repeats: true) { _ in
     controller.pollTick()
 }
 RunLoop.main.add(badgeTimer, forMode: .common)
 
-let bannerTimer = Timer(timeInterval: 0.9, repeats: true) { _ in
+let bannerTimer = Timer(timeInterval: 1.5, repeats: true) { _ in
     controller.bannerScanTick()
 }
 RunLoop.main.add(bannerTimer, forMode: .common)
